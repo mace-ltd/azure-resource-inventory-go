@@ -128,15 +128,23 @@ type costQueryReq struct {
 
 type costQueryResp struct {
 	Properties struct {
-		Columns []struct {
+		NextLink string `json:"nextLink"`
+		Columns  []struct {
 			Name string `json:"name"`
 		} `json:"columns"`
 		Rows [][]any `json:"rows"`
 	} `json:"properties"`
 }
 
-// FetchCosts queries MonthToDate ActualCost per subscription using a bounded worker pool.
-func FetchCosts(ctx context.Context, client *azure.Client, subs []Subscription, concurrency int) []CostItem {
+// FetchCosts queries MonthToDate ActualCost. When mgScope is non-empty, it tries a single
+// Management Group-scope query first and falls back to per-subscription queries if unsupported.
+func FetchCosts(ctx context.Context, client *azure.Client, subs []Subscription, mgScope string, concurrency int) []CostItem {
+	if mgScope != "" {
+		if mgItems, ok := fetchCostsAtManagementGroup(ctx, client, mgScope); ok && len(mgItems) > 0 {
+			return mgItems
+		}
+	}
+
 	var mu sync.Mutex
 	var items []CostItem
 
@@ -150,25 +158,7 @@ func FetchCosts(ctx context.Context, client *azure.Client, subs []Subscription, 
 	for _, sub := range subs {
 		sub := sub
 		g.Go(func() error {
-			req := costQueryReq{
-				Type:      "ActualCost",
-				Timeframe: "MonthToDate",
-			}
-			req.Dataset.Granularity = "None"
-			req.Dataset.Aggregation = map[string]struct {
-				Name     string `json:"name"`
-				Function string `json:"function"`
-			}{
-				"totalCost": {Name: "Cost", Function: "Sum"},
-			}
-			req.Dataset.Grouping = []struct {
-				Type string `json:"type"`
-				Name string `json:"name"`
-			}{
-				{Type: "Dimension", Name: "ResourceGroupName"},
-				{Type: "Dimension", Name: "ServiceName"},
-			}
-
+			req := buildCostReq(false)
 			path := fmt.Sprintf("/subscriptions/%s/providers/Microsoft.CostManagement/query?api-version=2023-11-01", sub.ID)
 			var resp costQueryResp
 			if err := client.DoJSON(gctx, http.MethodPost, path, req, &resp); err != nil {
@@ -183,22 +173,13 @@ func FetchCosts(ctx context.Context, client *azure.Client, subs []Subscription, 
 
 			var subItems []CostItem
 			for _, row := range resp.Properties.Rows {
-				var cost float64
-				if idx, ok := colIdx["Cost"]; ok && idx < len(row) {
-					if v, ok := row[idx].(float64); ok {
-						cost = v
-					}
-				}
-				rg := cellStr(row, colIdx, "ResourceGroupName")
-				svc := cellStr(row, colIdx, "ServiceName")
-				cur := cellStr(row, colIdx, "Currency")
 				subItems = append(subItems, CostItem{
 					SubscriptionID:   sub.ID,
 					SubscriptionName: sub.DisplayName,
-					ResourceGroup:    rg,
-					ServiceName:      svc,
-					Cost:             cost,
-					Currency:         cur,
+					ResourceGroup:    cellStr(row, colIdx, "ResourceGroupName"),
+					ServiceName:      cellStr(row, colIdx, "ServiceName"),
+					Cost:             cellFloat(row, colIdx, "Cost"),
+					Currency:         cellStr(row, colIdx, "Currency"),
 				})
 			}
 
@@ -210,6 +191,79 @@ func FetchCosts(ctx context.Context, client *azure.Client, subs []Subscription, 
 	}
 	_ = g.Wait()
 	return items
+}
+
+func fetchCostsAtManagementGroup(ctx context.Context, client *azure.Client, mgID string) ([]CostItem, bool) {
+	req := buildCostReq(true)
+	nextURL := fmt.Sprintf("/providers/Microsoft.Management/managementGroups/%s/providers/Microsoft.CostManagement/query?api-version=2023-11-01", mgID)
+	var items []CostItem
+	for nextURL != "" {
+		var resp costQueryResp
+		if err := client.DoJSON(ctx, http.MethodPost, nextURL, req, &resp); err != nil {
+			return nil, false
+		}
+		colIdx := make(map[string]int, len(resp.Properties.Columns))
+		for i, c := range resp.Properties.Columns {
+			colIdx[c.Name] = i
+		}
+		for _, row := range resp.Properties.Rows {
+			items = append(items, CostItem{
+				SubscriptionID:   cellStr(row, colIdx, "SubscriptionId"),
+				SubscriptionName: cellStr(row, colIdx, "SubscriptionName"),
+				ResourceGroup:    cellStr(row, colIdx, "ResourceGroupName"),
+				ServiceName:      cellStr(row, colIdx, "ServiceName"),
+				Cost:             cellFloat(row, colIdx, "Cost"),
+				Currency:         cellStr(row, colIdx, "Currency"),
+			})
+		}
+		nextURL = resp.Properties.NextLink
+	}
+	return items, true
+}
+
+func buildCostReq(includeSubGrouping bool) costQueryReq {
+	req := costQueryReq{
+		Type:      "ActualCost",
+		Timeframe: "MonthToDate",
+	}
+	req.Dataset.Granularity = "None"
+	req.Dataset.Aggregation = map[string]struct {
+		Name     string `json:"name"`
+		Function string `json:"function"`
+	}{
+		"totalCost": {Name: "Cost", Function: "Sum"},
+	}
+	if includeSubGrouping {
+		req.Dataset.Grouping = []struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		}{
+			{Type: "Dimension", Name: "SubscriptionId"},
+			{Type: "Dimension", Name: "SubscriptionName"},
+			{Type: "Dimension", Name: "ResourceGroupName"},
+			{Type: "Dimension", Name: "ServiceName"},
+		}
+	} else {
+		req.Dataset.Grouping = []struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		}{
+			{Type: "Dimension", Name: "ResourceGroupName"},
+			{Type: "Dimension", Name: "ServiceName"},
+		}
+	}
+	return req
+}
+
+func cellFloat(row []any, idx map[string]int, col string) float64 {
+	i, ok := idx[col]
+	if !ok || i >= len(row) || row[i] == nil {
+		return 0
+	}
+	if v, ok := row[i].(float64); ok {
+		return v
+	}
+	return 0
 }
 
 type usageResp struct {

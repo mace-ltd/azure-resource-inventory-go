@@ -193,6 +193,14 @@ func (c *Client) DoJSON(ctx context.Context, method, pathOrURL string, reqBody a
 					return fmt.Errorf("decode response from %s: %w", endpointTag, err)
 				}
 			}
+			// Proactive ARG quota pacing to avoid 429 storms under concurrent paging.
+			if remStr := resp.Header.Get("x-ms-user-quota-remaining"); remStr != "" {
+				if rem, err := strconv.Atoi(strings.TrimSpace(remStr)); err == nil && rem <= 1 {
+					if wait := parseResetAfter(resp.Header.Get("x-ms-user-quota-resets-after")); wait > 0 {
+						_ = sleepWithContext(ctx, wait)
+					}
+				}
+			}
 			return nil
 		}
 
@@ -273,6 +281,34 @@ func endpointLabel(rawURL string) string {
 		return rawURL
 	}
 	return u.Path
+}
+
+func parseResetAfter(val string) time.Duration {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(val); err == nil && secs > 0 {
+		d := time.Duration(secs) * time.Second
+		if d > 5*time.Second {
+			return 5 * time.Second
+		}
+		return d
+	}
+	parts := strings.Split(val, ":")
+	if len(parts) == 3 {
+		h, err1 := strconv.Atoi(parts[0])
+		m, err2 := strconv.Atoi(parts[1])
+		s, err3 := strconv.Atoi(parts[2])
+		if err1 == nil && err2 == nil && err3 == nil {
+			d := time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(s)*time.Second
+			if d > 5*time.Second {
+				return 5 * time.Second
+			}
+			return d
+		}
+	}
+	return 0
 }
 
 func truncate(s string, max int) string {

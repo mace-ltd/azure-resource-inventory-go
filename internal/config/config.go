@@ -54,6 +54,8 @@ type Config struct {
 	SkipDiagram            bool
 	DiagramFullEnvironment bool
 	Lite                   bool
+	OnlyUnhealthy          bool
+	OnlyNonCompliant       bool
 
 	// Storage Upload (Entra OAuth)
 	StorageAccount   string
@@ -125,6 +127,8 @@ func ParseFlags(args []string, stdout io.Writer) (*Config, error) {
 	fs.BoolVar(&cfg.SkipDiagram, "skip-diagram", false, "Skip Draw.io architecture diagram generation")
 	fs.BoolVar(&cfg.DiagramFullEnvironment, "diagram-full-environment", false, "Include all VNets in Draw.io diagram (not just peered)")
 	fs.BoolVar(&cfg.Lite, "lite", false, "Lightweight Excel generation (skip Overview charts)")
+	fs.BoolVar(&cfg.OnlyUnhealthy, "only-unhealthy", false, "Filter Security Center assessments to Unhealthy only")
+	fs.BoolVar(&cfg.OnlyNonCompliant, "only-noncompliant", false, "Filter Azure Policy states to NonCompliant only")
 
 	fs.StringVar(&cfg.StorageAccount, "storage-account", "", "Optional Azure Storage account name for Entra OAuth upload")
 	fs.StringVar(&cfg.StorageContainer, "storage-container", "ari-reports", "Azure Blob container name for report upload")

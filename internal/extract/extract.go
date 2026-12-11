@@ -53,8 +53,20 @@ func ExtractAll(ctx context.Context, client *azure.Client, cfg *config.Config, t
 	addMetric(ctx, tel, "subscriptions", len(subs))
 	debugLog(cfg, "Discovered %d enabled subscriptions", len(subs))
 
-	// 2. Concurrent Azure Resource Graph queries
+	// 2. Pipelined concurrent ARG + REST extraction:
+	//    - FetchCosts starts immediately alongside ARG (only needs subscription list / MG scope).
+	//    - VM SKUs, VM Quotas, and Storage metrics launch as soon as ARG resources returns,
+	//      overlapping with advisor/policy/security ARG paging.
 	g, gctx := errgroup.WithContext(ctx)
+
+	if cfg.IncludeCosts {
+		g.Go(func() error {
+			data.Costs = FetchCosts(gctx, client, subs, cfg.ManagementGroup, cfg.Concurrency)
+			addMetric(gctx, tel, "costs", len(data.Costs))
+			debugLog(cfg, "REST costs: %d rows", len(data.Costs))
+			return nil
+		})
+	}
 
 	g.Go(func() error {
 		res, err := QueryARG[Resource](gctx, client, subIDs, BuildResourcesQuery(cfg))
@@ -64,6 +76,32 @@ func ExtractAll(ctx context.Context, client *azure.Client, cfg *config.Config, t
 		data.Resources = res
 		addMetric(gctx, tel, "resources", len(res))
 		debugLog(cfg, "ARG resources: %d", len(res))
+
+		// Immediately start resource-dependent REST enrichment while governance ARG queries continue.
+		rg, rgctx := errgroup.WithContext(gctx)
+		if cfg.QuotaUsage {
+			rg.Go(func() error {
+				data.VMQuotas = FetchVMQuotas(rgctx, client, res, data.SubscriptionNames, cfg.Concurrency)
+				addMetric(rgctx, tel, "vm_quotas", len(data.VMQuotas))
+				debugLog(cfg, "REST VM quotas: %d", len(data.VMQuotas))
+				return nil
+			})
+		}
+		if !cfg.SkipVMDetails {
+			rg.Go(func() error {
+				data.VMSKUs = FetchVMSKUs(rgctx, client, res, cfg.Concurrency)
+				debugLog(cfg, "REST VM SKUs: %d", len(data.VMSKUs))
+				return nil
+			})
+		}
+		if !cfg.SkipAPIs && !cfg.SkipVMDetails {
+			rg.Go(func() error {
+				data.StorageDetails = FetchStorageDetails(rgctx, client, res, cfg.Concurrency)
+				debugLog(cfg, "REST storage details: %d", len(data.StorageDetails))
+				return nil
+			})
+		}
+		_ = rg.Wait()
 		return nil
 	})
 
@@ -94,7 +132,11 @@ func ExtractAll(ctx context.Context, client *azure.Client, cfg *config.Config, t
 
 	if cfg.SecurityCenter {
 		g.Go(func() error {
-			const q = "securityresources | where type == 'microsoft.security/assessments' | project subscriptionId, resourceGroup, displayName=tostring(properties.displayName), status=tostring(properties.status.code), severity=tostring(properties.metadata.severity), resourceId=tostring(properties.resourceDetails.Id)"
+			q := "securityresources | where type == 'microsoft.security/assessments'"
+			if cfg.OnlyUnhealthy {
+				q += " and tostring(properties.status.code) =~ 'Unhealthy'"
+			}
+			q += " | project subscriptionId, resourceGroup, displayName=tostring(properties.displayName), status=tostring(properties.status.code), severity=tostring(properties.metadata.severity), resourceId=tostring(properties.resourceDetails.Id)"
 			sec, err := QueryARG[SecurityAssessment](gctx, client, subIDs, q)
 			if err != nil {
 				return fmt.Errorf("ARG securityresources: %w", err)
@@ -108,7 +150,11 @@ func ExtractAll(ctx context.Context, client *azure.Client, cfg *config.Config, t
 
 	if !cfg.SkipPolicy {
 		g.Go(func() error {
-			const q = "policyresources | where type == 'microsoft.policyinsights/policystates' | project subscriptionId, resourceGroup, policyDefinitionName=tostring(properties.policyDefinitionName), policyAssignmentName=tostring(properties.policyAssignmentName), complianceState=tostring(properties.complianceState), resourceId=tostring(properties.resourceId)"
+			q := "policyresources | where type == 'microsoft.policyinsights/policystates'"
+			if cfg.OnlyNonCompliant {
+				q += " and tostring(properties.complianceState) =~ 'NonCompliant'"
+			}
+			q += " | project subscriptionId, resourceGroup, policyDefinitionName=tostring(properties.policyDefinitionName), policyAssignmentName=tostring(properties.policyAssignmentName), complianceState=tostring(properties.complianceState), resourceId=tostring(properties.resourceId)"
 			pol, err := QueryARG[PolicyItem](gctx, client, subIDs, q)
 			if err != nil {
 				return fmt.Errorf("ARG policyresources: %w", err)
@@ -135,44 +181,6 @@ func ExtractAll(ctx context.Context, client *azure.Client, cfg *config.Config, t
 		return nil, err
 	}
 
-	// 3. Concurrent REST Enrichment (depends on Resources/Subscriptions)
-	rg, rgctx := errgroup.WithContext(ctx)
-
-	if cfg.IncludeCosts {
-		rg.Go(func() error {
-			data.Costs = FetchCosts(rgctx, client, subs, cfg.Concurrency)
-			addMetric(rgctx, tel, "costs", len(data.Costs))
-			debugLog(cfg, "REST costs: %d rows", len(data.Costs))
-			return nil
-		})
-	}
-
-	if cfg.QuotaUsage {
-		rg.Go(func() error {
-			data.VMQuotas = FetchVMQuotas(rgctx, client, data.Resources, data.SubscriptionNames, cfg.Concurrency)
-			addMetric(rgctx, tel, "vm_quotas", len(data.VMQuotas))
-			debugLog(cfg, "REST VM quotas: %d", len(data.VMQuotas))
-			return nil
-		})
-	}
-
-	if !cfg.SkipVMDetails {
-		rg.Go(func() error {
-			data.VMSKUs = FetchVMSKUs(rgctx, client, data.Resources, cfg.Concurrency)
-			debugLog(cfg, "REST VM SKUs: %d", len(data.VMSKUs))
-			return nil
-		})
-	}
-
-	if !cfg.SkipAPIs && !cfg.SkipVMDetails {
-		rg.Go(func() error {
-			data.StorageDetails = FetchStorageDetails(rgctx, client, data.Resources, cfg.Concurrency)
-			debugLog(cfg, "REST storage details: %d", len(data.StorageDetails))
-			return nil
-		})
-	}
-
-	_ = rg.Wait()
 	return data, nil
 }
 
