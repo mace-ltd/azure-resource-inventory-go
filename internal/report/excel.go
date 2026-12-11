@@ -214,26 +214,24 @@ func writeSheet(f *excelize.File, name string, cols []string, rows [][]any, head
 		return nil
 	}
 
+	// Precompute bounded column widths from headers + first 500 rows (keeps O(1) width scan on 75k+ row sheets)
 	maxWidths := make([]int, len(cols))
 	for c, h := range cols {
-		cell, _ := excelize.CoordinatesToCellName(c+1, 1)
-		_ = f.SetCellValue(name, cell, h)
 		maxWidths[c] = len(h) + 4
 	}
-	lastHeader, _ := excelize.CoordinatesToCellName(len(cols), 1)
-	_ = f.SetCellStyle(name, "A1", lastHeader, headerStyle)
-
-	for rIdx, row := range rows {
-		for cIdx, val := range row {
-			if cIdx >= len(cols) {
-				break
-			}
-			cell, _ := excelize.CoordinatesToCellName(cIdx+1, rIdx+2)
-			_ = f.SetCellValue(name, cell, val)
-			if l := len(fmt.Sprint(val)) + 3; l > maxWidths[cIdx] {
+	sampleLimit := minInt(len(rows), 500)
+	for rIdx := 0; rIdx < sampleLimit; rIdx++ {
+		row := rows[rIdx]
+		for cIdx := 0; cIdx < len(cols) && cIdx < len(row); cIdx++ {
+			if l := len(fmt.Sprint(row[cIdx])) + 3; l > maxWidths[cIdx] {
 				maxWidths[cIdx] = l
 			}
 		}
+	}
+
+	sw, err := f.NewStreamWriter(name)
+	if err != nil {
+		return fmt.Errorf("create stream writer for %q: %w", name, err)
 	}
 
 	for c, w := range maxWidths {
@@ -243,8 +241,31 @@ func writeSheet(f *excelize.File, name string, cols []string, rows [][]any, head
 		if w > 55 {
 			w = 55
 		}
-		colName, _ := excelize.ColumnNumberToName(c + 1)
-		_ = f.SetColWidth(name, colName, colName, float64(w))
+		if err := sw.SetColWidth(c+1, c+1, float64(w)); err != nil {
+			return fmt.Errorf("set col width on %q: %w", name, err)
+		}
+	}
+
+	headerRow := make([]any, len(cols))
+	for c, h := range cols {
+		headerRow[c] = excelize.Cell{StyleID: headerStyle, Value: h}
+	}
+	if err := sw.SetRow("A1", headerRow); err != nil {
+		return fmt.Errorf("write header row on %q: %w", name, err)
+	}
+
+	for rIdx, row := range rows {
+		cell, _ := excelize.CoordinatesToCellName(1, rIdx+2)
+		if len(row) > len(cols) {
+			row = row[:len(cols)]
+		}
+		if err := sw.SetRow(cell, row); err != nil {
+			return fmt.Errorf("write row %d on %q: %w", rIdx+2, name, err)
+		}
+	}
+
+	if err := sw.Flush(); err != nil {
+		return fmt.Errorf("flush stream writer on %q: %w", name, err)
 	}
 
 	_ = f.SetPanes(name, &excelize.Panes{
@@ -281,16 +302,14 @@ func quotaRows(data *extract.InventoryData) [][]any {
 func advisoryRows(data *extract.InventoryData) [][]any {
 	rows := make([][]any, 0, len(data.Advisories))
 	for _, a := range data.Advisories {
-		subName := subNameOrID(a.SubscriptionID, data)
-		shortDesc, _ := a.Properties["shortDescription"].(map[string]any)
 		rows = append(rows, []any{
-			subName,
+			subNameOrID(a.SubscriptionID, data),
 			a.ResourceGroup,
-			strVal(a.Properties, "category"),
-			strVal(a.Properties, "impact"),
-			strVal(a.Properties, "impactedValue"),
-			strVal(shortDesc, "problem"),
-			strVal(shortDesc, "solution"),
+			a.Category,
+			a.Impact,
+			a.ImpactedValue,
+			a.Problem,
+			a.Solution,
 		})
 	}
 	return rows
@@ -299,17 +318,13 @@ func advisoryRows(data *extract.InventoryData) [][]any {
 func securityRows(data *extract.InventoryData) [][]any {
 	rows := make([][]any, 0, len(data.SecurityAssessments))
 	for _, s := range data.SecurityAssessments {
-		subName := subNameOrID(s.SubscriptionID, data)
-		status, _ := s.Properties["status"].(map[string]any)
-		meta, _ := s.Properties["metadata"].(map[string]any)
-		resDetails, _ := s.Properties["resourceDetails"].(map[string]any)
 		rows = append(rows, []any{
-			subName,
+			subNameOrID(s.SubscriptionID, data),
 			s.ResourceGroup,
-			strVal(s.Properties, "displayName"),
-			strVal(status, "code"),
-			strVal(meta, "severity"),
-			strVal(resDetails, "Id"),
+			s.DisplayName,
+			s.Status,
+			s.Severity,
+			s.ResourceID,
 		})
 	}
 	return rows
@@ -318,14 +333,13 @@ func securityRows(data *extract.InventoryData) [][]any {
 func policyRows(data *extract.InventoryData) [][]any {
 	rows := make([][]any, 0, len(data.Policies))
 	for _, p := range data.Policies {
-		subName := subNameOrID(p.SubscriptionID, data)
 		rows = append(rows, []any{
-			subName,
+			subNameOrID(p.SubscriptionID, data),
 			p.ResourceGroup,
-			strVal(p.Properties, "policyDefinitionName"),
-			strVal(p.Properties, "policyAssignmentName"),
-			strVal(p.Properties, "complianceState"),
-			strVal(p.Properties, "resourceId"),
+			p.PolicyDefinitionName,
+			p.PolicyAssignmentName,
+			p.ComplianceState,
+			p.ResourceID,
 		})
 	}
 	return rows

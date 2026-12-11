@@ -28,9 +28,9 @@ func TestBuildExcelSinglePassWorkbook(t *testing.T) {
 		Resources: []extract.Resource{
 			{ID: "/subs/sub-1/vm1", Name: "vm1", Type: "microsoft.compute/virtualmachines", Location: "uksouth", ResourceGroup: "rg1", SubscriptionID: "sub-1"},
 		},
-		Advisories:          []extract.Advisory{{SubscriptionID: "sub-1", ResourceGroup: "rg1", Properties: map[string]any{"category": "Cost"}}},
-		SecurityAssessments: []extract.SecurityAssessment{{SubscriptionID: "sub-1", ResourceGroup: "rg1", Properties: map[string]any{"displayName": "MFA"}}},
-		Policies:            []extract.PolicyItem{{SubscriptionID: "sub-1", ResourceGroup: "rg1", Properties: map[string]any{"complianceState": "Compliant"}}},
+		Advisories:          []extract.Advisory{{SubscriptionID: "sub-1", ResourceGroup: "rg1", Category: "Cost", Impact: "High"}},
+		SecurityAssessments: []extract.SecurityAssessment{{SubscriptionID: "sub-1", ResourceGroup: "rg1", DisplayName: "MFA", Status: "Healthy"}},
+		Policies:            []extract.PolicyItem{{SubscriptionID: "sub-1", ResourceGroup: "rg1", ComplianceState: "Compliant"}},
 		Costs:               []extract.CostItem{{SubscriptionID: "sub-1", SubscriptionName: "Prod", ResourceGroup: "rg1", ServiceName: "Compute", Cost: 42.5, Currency: "GBP"}},
 		VMQuotas:            []extract.VMQuota{{SubscriptionID: "sub-1", SubscriptionName: "Prod", Location: "uksouth", Name: "vCPUs", CurrentValue: 4, Limit: 100, UsagePercent: 4}},
 	}

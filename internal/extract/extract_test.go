@@ -40,11 +40,11 @@ func TestExtractAllPaginatedARGAndREST(t *testing.T) {
 			case strings.HasPrefix(req.Query, "resourcecontainers"):
 				_, _ = w.Write([]byte(`{"data":[{"id":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg1","name":"rg1","type":"microsoft.resources/subscriptions/resourcegroups","subscriptionId":"11111111-1111-1111-1111-111111111111"}]}`))
 			case strings.HasPrefix(req.Query, "advisorresources"):
-				_, _ = w.Write([]byte(`{"data":[{"id":"adv1","name":"adv1","subscriptionId":"11111111-1111-1111-1111-111111111111","properties":{"category":"Cost","impact":"High"}}]}`))
+				_, _ = w.Write([]byte(`{"data":[{"subscriptionId":"11111111-1111-1111-1111-111111111111","resourceGroup":"rg1","category":"Cost","impact":"High","impactedValue":"vm1","problem":"Idle","solution":"Resize"}]}`))
 			case strings.HasPrefix(req.Query, "securityresources"):
-				_, _ = w.Write([]byte(`{"data":[{"id":"sec1","name":"sec1","subscriptionId":"11111111-1111-1111-1111-111111111111","properties":{"displayName":"MFA","status":{"code":"Healthy"}}}]}`))
+				_, _ = w.Write([]byte(`{"data":[{"subscriptionId":"11111111-1111-1111-1111-111111111111","resourceGroup":"rg1","displayName":"MFA","status":"Healthy","severity":"High","resourceId":"/subs/1"}]}`))
 			case strings.HasPrefix(req.Query, "policyresources"):
-				_, _ = w.Write([]byte(`{"data":[{"id":"pol1","name":"pol1","subscriptionId":"11111111-1111-1111-1111-111111111111","properties":{"complianceState":"Compliant"}}]}`))
+				_, _ = w.Write([]byte(`{"data":[{"subscriptionId":"11111111-1111-1111-1111-111111111111","resourceGroup":"rg1","policyDefinitionName":"def1","policyAssignmentName":"asgn1","complianceState":"Compliant","resourceId":"/subs/1"}]}`))
 			default:
 				_, _ = w.Write([]byte(`{"data":[]}`))
 			}

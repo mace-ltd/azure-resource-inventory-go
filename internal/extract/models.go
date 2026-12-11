@@ -40,32 +40,35 @@ type ResourceContainer struct {
 	Properties     map[string]any    `json:"properties"`
 }
 
-// Advisory represents an Azure Advisor recommendation.
+// Advisory represents a projected Azure Advisor recommendation.
 type Advisory struct {
-	ID             string         `json:"id"`
-	Name           string         `json:"name"`
-	SubscriptionID string         `json:"subscriptionId"`
-	ResourceGroup  string         `json:"resourceGroup"`
-	Properties     map[string]any `json:"properties"`
+	SubscriptionID string `json:"subscriptionId"`
+	ResourceGroup  string `json:"resourceGroup"`
+	Category       string `json:"category"`
+	Impact         string `json:"impact"`
+	ImpactedValue  string `json:"impactedValue"`
+	Problem        string `json:"problem"`
+	Solution       string `json:"solution"`
 }
 
-// SecurityAssessment represents a Defender for Cloud security assessment.
+// SecurityAssessment represents a projected Defender for Cloud security assessment.
 type SecurityAssessment struct {
-	ID             string         `json:"id"`
-	Name           string         `json:"name"`
-	SubscriptionID string         `json:"subscriptionId"`
-	ResourceGroup  string         `json:"resourceGroup"`
-	Properties     map[string]any `json:"properties"`
+	SubscriptionID string `json:"subscriptionId"`
+	ResourceGroup  string `json:"resourceGroup"`
+	DisplayName    string `json:"displayName"`
+	Status         string `json:"status"`
+	Severity       string `json:"severity"`
+	ResourceID     string `json:"resourceId"`
 }
 
-// PolicyItem represents an Azure Policy state or assignment.
+// PolicyItem represents a projected Azure Policy compliance state.
 type PolicyItem struct {
-	ID             string         `json:"id"`
-	Name           string         `json:"name"`
-	Type           string         `json:"type"`
-	SubscriptionID string         `json:"subscriptionId"`
-	ResourceGroup  string         `json:"resourceGroup"`
-	Properties     map[string]any `json:"properties"`
+	SubscriptionID       string `json:"subscriptionId"`
+	ResourceGroup        string `json:"resourceGroup"`
+	PolicyDefinitionName string `json:"policyDefinitionName"`
+	PolicyAssignmentName string `json:"policyAssignmentName"`
+	ComplianceState      string `json:"complianceState"`
+	ResourceID           string `json:"resourceId"`
 }
 
 // CostItem represents aggregated cost by subscription, resource group, and service.

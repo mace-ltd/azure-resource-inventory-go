@@ -140,8 +140,12 @@ func FetchCosts(ctx context.Context, client *azure.Client, subs []Subscription, 
 	var mu sync.Mutex
 	var items []CostItem
 
+	costLimit := concurrency
+	if costLimit > 4 {
+		costLimit = 4
+	}
 	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(concurrency)
+	g.SetLimit(costLimit)
 
 	for _, sub := range subs {
 		sub := sub
@@ -295,12 +299,15 @@ type skuResp struct {
 	} `json:"value"`
 }
 
-// FetchVMSKUs fetches VM SKU vCPU/Memory metadata for subscriptions that have VMs.
+// FetchVMSKUs fetches VM SKU vCPU/Memory metadata once per unique VM location.
 func FetchVMSKUs(ctx context.Context, client *azure.Client, resources []Resource, concurrency int) map[string]VMSKU {
-	subSet := make(map[string]struct{})
+	locSub := make(map[string]string)
 	for _, r := range resources {
-		if strings.EqualFold(r.Type, "microsoft.compute/virtualmachines") && r.SubscriptionID != "" {
-			subSet[r.SubscriptionID] = struct{}{}
+		if strings.EqualFold(r.Type, "microsoft.compute/virtualmachines") && r.SubscriptionID != "" && r.Location != "" {
+			loc := strings.ToLower(r.Location)
+			if _, ok := locSub[loc]; !ok {
+				locSub[loc] = r.SubscriptionID
+			}
 		}
 	}
 
@@ -310,17 +317,14 @@ func FetchVMSKUs(ctx context.Context, client *azure.Client, resources []Resource
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(concurrency)
 
-	for subID := range subSet {
+	for loc, subID := range locSub {
+		loc := loc
 		subID := subID
 		g.Go(func() error {
-			path := fmt.Sprintf("/subscriptions/%s/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%%20eq%%20'uksouth'%%20or%%20resourceType%%20eq%%20'virtualMachines'", subID)
+			path := fmt.Sprintf("/subscriptions/%s/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%%20eq%%20'%s'", subID, loc)
 			var resp skuResp
 			if err := client.DoJSON(gctx, http.MethodGet, path, nil, &resp); err != nil {
-				// Retry without $filter if unsupported
-				path = fmt.Sprintf("/subscriptions/%s/providers/Microsoft.Compute/skus?api-version=2021-07-01", subID)
-				if err2 := client.DoJSON(gctx, http.MethodGet, path, nil, &resp); err2 != nil {
-					return nil
-				}
+				return nil
 			}
 			mu.Lock()
 			for _, s := range resp.Value {
@@ -336,9 +340,9 @@ func FetchVMSKUs(ctx context.Context, client *azure.Client, resources []Resource
 						mem = cap.Value
 					}
 				}
-				for _, loc := range s.Locations {
-					key := strings.ToLower(loc) + "|" + strings.ToLower(s.Name)
-					result[key] = VMSKU{Name: s.Name, Location: loc, VCPUs: vcpus, MemoryGiB: mem}
+				for _, l := range s.Locations {
+					key := strings.ToLower(l) + "|" + strings.ToLower(s.Name)
+					result[key] = VMSKU{Name: s.Name, Location: l, VCPUs: vcpus, MemoryGiB: mem}
 				}
 			}
 			mu.Unlock()
