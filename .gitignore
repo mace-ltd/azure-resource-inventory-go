@@ -1,6 +1,6 @@
 # Binaries & build outputs
-ari
-ari.exe
+/ari
+/ari.exe
 *.exe
 *.dll
 *.so
